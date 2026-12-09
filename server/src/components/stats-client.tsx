@@ -238,9 +238,10 @@ export function StatsClient({ devices, users, defaultFrom, defaultTo }: { device
   }, [data, bucketLabel, series]);
 
   const avgPerBucket = useMemo(() => {
-    const vals = chartRows.map((r) => Number(r.sessions));
+    // Buckets that have not started yet (rest of the running week or month) stay out of the average.
+    const vals = chartRows.filter((_, i) => data?.groupBy === "hour" || (data?.buckets[i]?.days ?? 0) > 0).map((r) => Number(r.sessions));
     return vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : 0;
-  }, [chartRows]);
+  }, [chartRows, data]);
 
   const localHour = useMemo(() => new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", hour12: false }), [tz]);
 
@@ -507,7 +508,7 @@ export function StatsClient({ devices, users, defaultFrom, defaultTo }: { device
                     <Card>
                       <CardTitle right={<span className="text-xs text-muted">{t.stats.sticksPerDayShort}</span>}>{t.stats.byWeekday}</CardTitle>
                       <DistributionChart
-                        rows={Array.from({ length: 7 }, (_, i) => (i + weekStart - 1) % 7).map((i) => ({ label: weekdayNames[i], full: weekdayNames[i], value: data.byWeekday[i], hint: f(t.stats.perWeekdayHint, { n: fmt.number(Math.round((data.byWeekday[i] / Math.max(1, data.totals.daysInRange / 7)) * 100) / 100) }) }))}
+                        rows={Array.from({ length: 7 }, (_, i) => (i + weekStart - 1) % 7).map((i) => ({ label: weekdayNames[i], full: weekdayNames[i], value: data.byWeekday[i], hint: f(t.stats.perWeekdayHint, { n: fmt.number(Math.round((data.byWeekday[i] / Math.max(1, data.weekdayDays[i])) * 100) / 100) }) }))}
                         tickEvery={1}
                         countLabel={t.stats.sticks}
                       />
@@ -601,7 +602,7 @@ export function StatsClient({ devices, users, defaultFrom, defaultTo }: { device
                               <td className="py-1.5 pr-3 text-right">{fmt.integer(b.puffs)}</td>
                               <td className="py-1.5 pr-3 text-right">{b.sessions ? fmt.number(Math.round((b.puffs / b.sessions) * 10) / 10) : "—"}</td>
                               <td className="py-1.5 pr-3 text-right">{b.avgLastPuffS == null ? "—" : `${fmt.number(Math.round(b.avgLastPuffS / 6) / 10)} min`}</td>
-                              {dataGroup !== "hour" ? <td className="py-1.5 pr-3 text-right">{fmt.number(Math.round((b.sessions / b.days) * 100) / 100)}</td> : null}
+                              {dataGroup !== "hour" ? <td className="py-1.5 pr-3 text-right">{b.days ? fmt.number(Math.round((b.sessions / b.days) * 100) / 100) : "—"}</td> : null}
                               <td className="py-1.5 text-right text-muted">{fmt.integer(b.records)}</td>
                             </tr>
                           ))}
