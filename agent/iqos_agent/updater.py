@@ -105,8 +105,12 @@ def stage_and_restart(new_file: Path, exe: Path) -> None:
         f'start "" "{exe}"\r\n'
         'del "%~f0"\r\n',
         encoding="ascii",
+        newline="",  # the lines already end in CRLF; no \r\r\n
     )
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    # CREATE_NO_WINDOW only: it gives cmd a hidden console. With DETACHED_PROCESS
+    # cmd has none, tasklist prints nothing and `find` waits forever, so the
+    # swap never happened and the agent did not come back after an update.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(["cmd.exe", "/c", str(script)], creationflags=flags, close_fds=True, cwd=str(exe.parent))
 
 
