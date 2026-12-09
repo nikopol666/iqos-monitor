@@ -12,6 +12,25 @@ process.env.DATABASE_PATH = path.join(mkdtempSync(path.join(os.tmpdir(), "iqos-t
 const ingest = await import("../ingest");
 const { getSqlite } = await import("@/db");
 
+/** Patch the archive index (bytes 8..10) of an extended frame and fix its CRC-16. */
+async function withIndex(hex: string, id: number): Promise<string> {
+  const { crc16 } = await import("../protocol/crc");
+  const { hexToBytes, bytesToHex } = await import("../protocol/bytes");
+  const f = hexToBytes(hex);
+  f[8] = id & 0xff;
+  f[9] = (id >> 8) & 0xff;
+  f[10] = (id >> 16) & 0xff;
+  const c = crc16(f.subarray(2, f.length - 2));
+  f[f.length - 2] = c & 0xff;
+  f[f.length - 1] = c >> 8;
+  return bytesToHex(f);
+}
+
+/** A CRC-valid 13-byte reply: the device's "empty slot" frame for an id. */
+function emptyFrame(id: number): Promise<string> {
+  return withIndex("00c09007010200000000000000", id);
+}
+
 function capture(name: string) {
   return JSON.parse(readFileSync(path.join(VECTORS, name), "utf8")).results as { id: number; response_hex: string; status: string }[];
 }
@@ -20,7 +39,7 @@ describe("ingestEvents", () => {
   const serial = "DEVICEA0000001";
   beforeAll(() => ingest.ensureDevice(serial));
 
-  it.skipIf(!HAVE_VECTORS)("stores, decodes and acknowledges; never overwrites ok rows", () => {
+  it.skipIf(!HAVE_VECTORS)("stores, decodes and acknowledges; never overwrites ok rows", async () => {
     const rows = capture("device-a_post_use_20261026_201913.json");
     const r1 = ingest.ingestEvents(
       serial,
@@ -40,8 +59,41 @@ describe("ingestEvents", () => {
     expect(r2.acked).toEqual([1076]);
     // A timeout can be replaced by a good read.
     ingest.ingestEvents(serial, [{ event_id: 5, status: "timeout", response_hex: "" }]);
-    const r3 = ingest.ingestEvents(serial, [{ event_id: 5, status: "ok", response_hex: rows[0].response_hex }]);
+    const r3 = ingest.ingestEvents(serial, [{ event_id: 5, status: "ok", response_hex: await withIndex(rows[0].response_hex, 5) }]);
     expect(r3.updated).toBe(1);
+  });
+
+  it.skipIf(!HAVE_VECTORS)("a reply for another archive index does not close the id", async () => {
+    const s = "INDEXCHECK0001";
+    ingest.ensureDevice(s);
+    const hex = capture("device-a_post_use_20261026_201913.json")[0].response_hex; // carries index 1076
+    const r = ingest.ingestEvents(s, [
+      { event_id: 77, status: "ok", response_hex: hex },
+      { event_id: 78, status: "empty", response_hex: await emptyFrame(79) },
+    ]);
+    expect(r.acked).toEqual([77, 78]);
+    const rows = getSqlite().prepare("SELECT event_id, status, timestamp_utc, puff_count FROM events WHERE serial=? ORDER BY event_id").all(s);
+    expect(rows).toEqual([
+      { event_id: 77, status: "bad_frame", timestamp_utc: null, puff_count: null },
+      { event_id: 78, status: "bad_frame", timestamp_utc: null, puff_count: null },
+    ]);
+    // still missing, so the agent reads it again; the right frame then fills it
+    expect(ingest.missingIds(s, 77, 78)).toEqual([77, 78]);
+    ingest.ingestEvents(s, [{ event_id: 77, status: "ok", response_hex: await withIndex(hex, 77) }]);
+    expect(ingest.missingIds(s, 77, 78)).toEqual([78]);
+  });
+
+  it("empty placeholders at or above the device's next index are dropped when it is acknowledged", async () => {
+    const s = "PLACEHOLDER001";
+    ingest.ensureDevice(s);
+    // Ids 0..3 are genuinely empty slots; 120..121 were read past the archive end.
+    ingest.ingestEvents(s, await Promise.all([0, 1, 2, 3, 120, 121].map(async (id) => ({ event_id: id, status: "empty", response_hex: await emptyFrame(id) }))));
+    expect(ingest.missingIds(s, 118, 121)).toEqual([118, 119]);
+    ingest.setAckedNextIndex(s, 100);
+    const left = getSqlite().prepare("SELECT event_id FROM events WHERE serial=? ORDER BY event_id").all(s) as { event_id: number }[];
+    expect(left.map((r) => r.event_id)).toEqual([0, 1, 2, 3]);
+    // once the archive grows to 120, the id is read instead of being skipped forever
+    expect(ingest.missingIds(s, 118, 121)).toEqual([118, 119, 120, 121]);
   });
 
   it.skipIf(!HAVE_VECTORS)("flags adjacent ids with a >30 day jump as clock suspects", async () => {

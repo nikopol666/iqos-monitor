@@ -19,6 +19,11 @@ describe("i18n", () => {
     expect(resolveLocale("en", "cs")).toBe("en");
     expect(resolveLocale("xx", "cs")).toBe("cs");
   });
+  it("ignores Object.prototype names as locales", () => {
+    expect(resolveLocale("toString", "cs")).toBe("cs");
+    expect(resolveLocale("__proto__", null)).toBe("en");
+    expect(negotiateLocale("constructor, hasOwnProperty;q=0.5")).toBe("en");
+  });
   it("interpolates", () => {
     expect(fmt("Offline since {time}", { time: "10:00" })).toBe("Offline since 10:00");
   });

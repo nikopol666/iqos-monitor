@@ -19,6 +19,7 @@ export interface Bucket {
   start: string;
   /** Last calendar day of the bucket inside the range. */
   end: string;
+  /** Days of the bucket that count for per-day figures (inside [countFrom, countTo]). */
   days: number;
   records: number;
   sessions: number;
@@ -34,6 +35,7 @@ export interface StatTotals {
   sessions: number;
   puffs: number;
   suspect: number;
+  /** Days that count for the per-day averages: [from, to] cut to [countFrom, countTo]. */
   daysInRange: number;
   daysWithData: number;
   avgRecordsPerDay: number;
@@ -59,6 +61,8 @@ export interface StatsResult {
   byHour: number[];
   /** Sessions by local weekday, Monday first. */
   byWeekday: number[];
+  /** How many of each weekday (Monday first) count for per-day figures. */
+  weekdayDays: number[];
 }
 
 /** Bucket key: the day, the week's first day, the month, or day + hour ("YYYY-MM-DDTHH"). */
@@ -73,20 +77,40 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+function weekdayIndex(dateKey: string): number {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7;
+}
+
 /**
  * Aggregates archive records into calendar buckets of the display zone.
  * Every bucket in [from, to] is present even when empty, so charts stay
  * continuous. "records" = timestamped archive entries, "sessions" = records
  * with at least one decoded puff event, "puffs" = sum of decoded puff counts.
+ * Per-day figures divide only by the days inside [countFrom, countTo]: days
+ * that have not happened yet (countTo = today) or lie before the first record
+ * ever (countFrom) are shown but would only dilute the averages.
  */
-export function computeStats(rows: StatRow[], from: string, to: string, groupBy: GroupBy, tz: string = DISPLAY_TZ, firstDay: number = 1): StatsResult {
+export function computeStats(
+  rows: StatRow[],
+  from: string,
+  to: string,
+  groupBy: GroupBy,
+  tz: string = DISPLAY_TZ,
+  firstDay: number = 1,
+  countTo: string = to,
+  countFrom: string = from,
+): StatsResult {
   const buckets = new Map<string, Bucket>();
+  const counts = (day: string) => day >= countFrom && day <= countTo;
+  const weekdayDays = new Array<number>(7).fill(0);
   // Pre-create buckets for the whole range.
   for (let day = from; day <= to; day = addDays(day, 1)) {
+    if (counts(day)) weekdayDays[weekdayIndex(day)]++;
     if (groupBy === "hour") {
       for (let h = 0; h < 24; h++) {
         const key = bucketKeyFor(day, "hour", firstDay, h);
-        buckets.set(key, { key, start: day, end: day, days: 1, records: 0, sessions: 0, puffs: 0, suspect: 0, avgLastPuffS: null, perSerial: {} });
+        buckets.set(key, { key, start: day, end: day, days: counts(day) ? 1 : 0, records: 0, sessions: 0, puffs: 0, suspect: 0, avgLastPuffS: null, perSerial: {} });
       }
       continue;
     }
@@ -98,7 +122,7 @@ export function computeStats(rows: StatRow[], from: string, to: string, groupBy:
       buckets.set(key, b);
     }
     b.end = day;
-    b.days++;
+    if (counts(day)) b.days++;
   }
   const activeDays = new Set<string>();
   const spanSum = new Map<string, { last: number; n: number }>();
@@ -118,7 +142,7 @@ export function computeStats(rows: StatRow[], from: string, to: string, groupBy:
     if (day < from || day > to) continue;
     if ((row.puffCount ?? 0) > 0) {
       byHour[parts.hour]++;
-      byWeekday[(new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay() + 6) % 7]++;
+      byWeekday[weekdayIndex(day)]++;
     }
     const b = buckets.get(bucketKeyFor(day, groupBy, firstDay, parts.hour));
     if (!b) continue;
@@ -163,8 +187,11 @@ export function computeStats(rows: StatRow[], from: string, to: string, groupBy:
     const b = buckets.get(key);
     if (b) b.avgLastPuffS = acc.n ? Math.round(acc.last / acc.n) : null;
   }
-  const daysInRange = daysBetweenInclusive(from, to);
+  const lo = countFrom > from ? countFrom : from;
+  const hi = countTo < to ? countTo : to;
+  const daysInRange = lo <= hi ? daysBetweenInclusive(lo, hi) : 0;
   const daysWithData = activeDays.size;
+  const perDay = (n: number) => (daysInRange ? round2(n / daysInRange) : 0);
   const totals: StatTotals = {
     records,
     sessions,
@@ -172,9 +199,9 @@ export function computeStats(rows: StatRow[], from: string, to: string, groupBy:
     suspect,
     daysInRange,
     daysWithData,
-    avgRecordsPerDay: round2(records / daysInRange),
-    avgSessionsPerDay: round2(sessions / daysInRange),
-    avgPuffsPerDay: round2(puffs / daysInRange),
+    avgRecordsPerDay: perDay(records),
+    avgSessionsPerDay: perDay(sessions),
+    avgPuffsPerDay: perDay(puffs),
     avgRecordsPerActiveDay: daysWithData ? round2(records / daysWithData) : 0,
     avgSessionsPerActiveDay: daysWithData ? round2(sessions / daysWithData) : 0,
     avgPuffsPerActiveDay: daysWithData ? round2(puffs / daysWithData) : 0,
@@ -182,5 +209,5 @@ export function computeStats(rows: StatRow[], from: string, to: string, groupBy:
     avgLastPuffS: spanN ? Math.round(lastSum / spanN) : null,
     avgFirstPuffS: spanN ? Math.round(firstSum / spanN) : null,
   };
-  return { groupBy, from, to, tz, buckets: [...buckets.values()], totals, byHour, byWeekday };
+  return { groupBy, from, to, tz, buckets: [...buckets.values()], totals, byHour, byWeekday, weekdayDays };
 }

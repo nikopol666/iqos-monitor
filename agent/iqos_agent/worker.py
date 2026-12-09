@@ -21,7 +21,7 @@ from typing import Callable, Optional
 
 from iqos_agent.archive import ServerArchive
 from iqos_agent.config import Config
-from iqos_agent.core import IQOSDevice, connected_devices, device_name
+from iqos_agent.core import ArchiveResetError, IQOSDevice, connected_devices, device_name
 from iqos_agent.device_info import read_snapshot
 from iqos_agent.full import sync_full
 from iqos_agent.live import read_live
@@ -215,6 +215,13 @@ class DeviceWorker(threading.Thread):
             self.archive.discard()
             self._next_index = None  # retry on the next poll once the server answers again
             self._server_failed(exc)
+        except ArchiveResetError as exc:
+            # Keep the worker (live data, jobs) running; the archive stays untouched
+            # until someone checks the device. Escaping here ended the thread and the
+            # manager restarted it every 2 s, posting a snapshot each time.
+            log.warning("%s archive sync refused: %s", self.serial, exc)
+            self.archive.discard()
+            self._set(last_error=str(exc))
         finally:
             self._set(syncing=False, sync_total=None, sync_done=0, pending_upload=0)
 

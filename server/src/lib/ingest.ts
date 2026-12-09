@@ -4,7 +4,7 @@
  */
 import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { getDb, getSqlite, nowUtc, schema } from "@/db";
-import { decodeEvent, parseSnapshotFrames, type ClassicKey } from "@/lib/protocol";
+import { decodeEvent, frameIndex, hexToBytes, parseSnapshotFrames, type ClassicKey } from "@/lib/protocol";
 import { DEFAULT_VARIANT, defaultColorFor } from "@/lib/variants";
 
 export const CLOCK_JUMP_DAYS = 30;
@@ -130,6 +130,11 @@ export function ingestEvents(serial: string, items: IncomingEvent[]): IngestResu
       }
       if (block) unblock.run(serial, eventId); // a deleted record is back (full history download)
       const decoded = decodeEvent(String(item.status ?? "unknown"), item.response_hex ?? "");
+      if ((decoded.status === "ok" || decoded.status === "empty") && frameIndex(hexToBytes(item.response_hex ?? "")) !== eventId) {
+        // ok/empty rows are final: a reply carrying another archive index must
+        // not fill (and permanently close) this id. Stored as a retryable error.
+        Object.assign(decoded, { status: "bad_frame", timestampUtc: null, puffCount: null, puffPairs: null, recordMarker: null });
+      }
       insert.run({
         serial,
         eventId,
@@ -496,6 +501,11 @@ export function latestJob(serial: string): schema.AgentJob | undefined {
 export function setAckedNextIndex(serial: string, nextIndex: number): void {
   const sqlite = getSqlite();
   sqlite.prepare("UPDATE devices SET acked_next_index = max(coalesce(acked_next_index, 0), ?) WHERE serial = ?").run(nextIndex, serial);
+  // An id at or above the device's next index does not exist yet; the device
+  // answers it with the 13-byte empty frame. Stored as 'empty' (final) such a
+  // placeholder would hide the real record once the archive reaches that id.
+  const dropped = sqlite.prepare("DELETE FROM events WHERE serial = ? AND status = 'empty' AND event_id >= ?").run(serial, nextIndex);
+  if (dropped.changes) refreshDeviceRange(serial);
 }
 
 export function importObservations(records: { serial: string; event_id: number; end_notice_utc?: string | null; puffs_estimate?: number | null; source: string }[]): number {

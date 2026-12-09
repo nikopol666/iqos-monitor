@@ -4,7 +4,7 @@ import { getDb, getSqlite, schema } from "@/db";
 import { isLiveConnected, openFullHistoryJob } from "@/lib/ingest";
 import { puffSpan } from "@/lib/protocol/history";
 import { computeStats, type GroupBy, type StatRow, type StatsResult, type StatTotals } from "@/lib/stats";
-import { localDayRangeUtc, todayKey, DISPLAY_TZ, addDays, daysBetweenInclusive } from "@/lib/time";
+import { localDateKey, localDayRangeUtc, todayKey, DISPLAY_TZ, addDays, daysBetweenInclusive } from "@/lib/time";
 import { deviceLabel } from "@/lib/variants";
 
 export interface DeviceOverview {
@@ -59,7 +59,7 @@ function todayCounts(serial: string): { records: number; sessions: number; puffs
   const row = getSqlite()
     .prepare(
       `SELECT count(*) AS records, sum(CASE WHEN puff_count > 0 THEN 1 ELSE 0 END) AS sessions, sum(coalesce(puff_count,0)) AS puffs
-       FROM events WHERE serial = ? AND status = 'ok' AND timestamp_utc >= ? AND timestamp_utc < ?`,
+       FROM events WHERE serial = ? AND status = 'ok' AND clock_suspect = 0 AND timestamp_utc >= ? AND timestamp_utc < ?`,
     )
     .get(serial, startUtc.toISOString().replace(/\.\d{3}Z$/, "+00:00"), endUtcExclusive.toISOString().replace(/\.\d{3}Z$/, "+00:00")) as {
     records: number;
@@ -134,7 +134,7 @@ export function usageSeconds(agentSeconds: number | null): number | null {
 /**
  * Average session length from the device's usage counter: between two
  * connections the counter grew by X ticks while N sticks were smoked, so a
- * stick lasted X / 2.5 / N seconds on average. Only connection pairs whose
+ * stick lasted X / USAGE_TICKS_PER_SECOND / N seconds on average. Only connection pairs whose
  * later reading falls inside [from, to] count. Returns null without data.
  */
 export function avgSessionSeconds(serials: string[], from: string, to: string): { seconds: number | null; sticks: number; intervals: number } {
@@ -196,18 +196,39 @@ function isoNoMs(d: Date): string {
   return d.toISOString().replace(/\.\d{3}Z$/, "+00:00");
 }
 
-/** Totals of the period of equal length right before [from, to] (for deltas on the stats page). */
-function previousTotals(q: StatsQuery): StatTotals {
-  const days = daysBetweenInclusive(q.from, q.to);
-  const to = addDays(q.from, -1);
-  const from = addDays(to, -(days - 1));
+/**
+ * Totals for the deltas on the stats page: the period one full period length
+ * earlier, cut to as many days as have elapsed of [from, to] (a running week
+ * Mon–Wed compares with Mon–Wed of last week). Null when nothing has elapsed.
+ */
+function previousTotals(q: StatsQuery, countTo: string): StatTotals | null {
+  if (countTo < q.from) return null;
+  const from = addDays(q.from, -daysBetweenInclusive(q.from, q.to));
+  const to = addDays(from, daysBetweenInclusive(q.from, countTo) - 1);
   return statsFor({ ...q, from, to, groupBy: "day" }, false).totals;
+}
+
+/** Local day of the first timestamped record of the devices, or null. */
+function firstDataDay(serials: string[], excludeSuspect: boolean): string | null {
+  if (!serials.length) return null;
+  const row = getSqlite()
+    .prepare(
+      `SELECT min(timestamp_utc) AS first FROM events WHERE serial IN (${serials.map(() => "?").join(",")}) AND status = 'ok'
+         AND timestamp_utc IS NOT NULL${excludeSuspect ? " AND clock_suspect = 0" : ""}`,
+    )
+    .get(...serials) as { first: string | null };
+  return row.first ? localDateKey(new Date(row.first)) : null;
 }
 
 export function statsFor(q: StatsQuery, withPrevious = true): StatsResult & { suspectHidden: number; previous: StatTotals | null } {
   const db = getDb();
-  const previous = withPrevious ? previousTotals(q) : null;
-  if (!q.serials.length) return { ...computeStats([], q.from, q.to, q.groupBy, DISPLAY_TZ, q.weekStart ?? 1), suspectHidden: 0, previous };
+  // Per-day figures count only days that have happened and that come after the first record.
+  const today = todayKey();
+  const countTo = q.to < today ? q.to : today;
+  const countFrom = firstDataDay(q.serials, !!q.excludeSuspect) ?? q.from;
+  const previous = withPrevious ? previousTotals(q, countTo) : null;
+  const compute = (rows: StatRow[]) => computeStats(rows, q.from, q.to, q.groupBy, DISPLAY_TZ, q.weekStart ?? 1, countTo, countFrom);
+  if (!q.serials.length) return { ...compute([]), suspectHidden: 0, previous };
   const { startUtc, endUtcExclusive } = localDayRangeUtc(q.from, q.to);
   const rows = db
     .select({
@@ -241,7 +262,7 @@ export function statsFor(q: StatsQuery, withPrevious = true): StatsResult & { su
         .get(...q.serials, isoNoMs(startUtc), isoNoMs(endUtcExclusive)) as { n: number }
     ).n;
   }
-  return { ...computeStats(rows, q.from, q.to, q.groupBy, DISPLAY_TZ, q.weekStart ?? 1), suspectHidden, previous };
+  return { ...compute(rows), suspectHidden, previous };
 }
 
 function safeSpan(json: string | null | undefined): { first: number; last: number } | null {

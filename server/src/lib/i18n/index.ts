@@ -10,7 +10,9 @@ export const LOCALE_COOKIE = "lang";
 export const SUPPORTED_LOCALES = Object.keys(DICTIONARIES);
 
 export function hasLocale(code: string | undefined | null): code is keyof typeof DICTIONARIES {
-  return !!code && code in DICTIONARIES;
+  // Own keys only: "toString" or "constructor" (cookie, Accept-Language) would
+  // resolve to Object.prototype members and break every page render.
+  return typeof code === "string" && Object.hasOwn(DICTIONARIES, code);
 }
 
 /** Picks the best supported locale from an Accept-Language header. */

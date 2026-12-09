@@ -14,7 +14,7 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import time
-from iqos_agent.core import IQOSDevice, device_name
+from iqos_agent.core import ArchiveResetError, IQOSDevice, device_name
 
 # Read past the apparent cutoff to reduce the chance that a date jump or a
 # small hole accidentally truncates the archive scan.
@@ -62,7 +62,7 @@ def sync_recent(archive, info, desired=None, delay=0.10, months=3,
         acked=state.get('acked_next_index')
         lowest=state.get('lowest_stored_index')
         if acked is not None and next_idx<acked:
-            raise RuntimeError('History index went down: the archive may have been reset; stopping so ids are not mixed up.')
+            raise ArchiveResetError('History index went down: the archive may have been reset; stopping so ids are not mixed up.')
         missing=set(state['missing'])
         # A window scan counts as done only once the server recorded its range;
         # until then every connect continues the bounded scan (skipping stored IDs).
