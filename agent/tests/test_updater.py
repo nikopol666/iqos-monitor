@@ -15,3 +15,19 @@ assert not is_newer("v0.1.7", "")
 assert current_exe() is None
 assert check_and_apply(force=True) == "source"
 print("UPDATER VERSION LOGIC: PASSED")
+
+# The swap helper: a hidden console (no DETACHED_PROCESS, which made the
+# tasklist | find wait loop hang forever) and plain CRLF lines.
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from iqos_agent import updater
+
+with tempfile.TemporaryDirectory() as tmp, mock.patch.object(updater.subprocess, "Popen") as popen, \
+        mock.patch.object(updater.tempfile, "gettempdir", return_value=tmp):
+    updater.stage_and_restart(Path(tmp) / "IQOS-Agent.update.exe", Path(tmp) / "IQOS-Agent.exe")
+    assert not popen.call_args.kwargs["creationflags"] & 0x00000008, "DETACHED_PROCESS leaves cmd without a console"
+    data = (Path(tmp) / "iqos-agent-update.cmd").read_bytes()
+    assert b"\r\r\n" not in data and data.count(b"\r\n") == data.count(b"\n")
+print("UPDATER SWAP HELPER: PASSED")
