@@ -86,7 +86,8 @@ export async function POST(request: Request, ctx: RouteContext<"/api/devices/[se
   const body = await readJson<{ setting?: string; value?: string }>(request);
   const setting = body?.setting ?? "";
   const value = String(body?.value ?? "").toLowerCase();
-  if (!(setting in WRITABLE) || !WRITABLE[setting].includes(value)) return badRequest("unsupported setting or value");
+  // Own keys only: "toString" or "constructor" would reach Object.prototype (500).
+  if (typeof setting !== "string" || !Object.hasOwn(WRITABLE, setting) || !WRITABLE[setting].includes(value)) return badRequest("unsupported setting or value");
   const job = createJob(serial, "set_setting", { setting, value });
   return json({ ok: true, job });
 }
