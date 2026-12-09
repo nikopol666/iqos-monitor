@@ -100,6 +100,10 @@ def extract_datetime(frame: bytes) -> Optional[str]:
     return when.isoformat()
 
 
+class ArchiveResetError(RuntimeError):
+    """The device's next history index is below the one the server acknowledged."""
+
+
 @dataclass
 class Reply:
     status: str

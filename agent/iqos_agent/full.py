@@ -8,7 +8,7 @@ still missing.
 """
 from __future__ import annotations
 import time
-from iqos_agent.core import IQOSDevice, device_name
+from iqos_agent.core import ArchiveResetError, IQOSDevice, device_name
 
 GOOD = ('ok', 'empty')
 RETRIES = 2                 # Up to 3 attempts total for transient errors.
@@ -39,7 +39,7 @@ def sync_full(archive, info, desired=None, delay=0.10, device_factory=IQOSDevice
         state = archive.sync_state(0, start, full=True)
         acked = state.get('acked_next_index')
         if state.get('full_history_complete') and acked is not None and next_index < acked:
-            raise RuntimeError(
+            raise ArchiveResetError(
                 f'History index went down from {acked} to {next_index}: '
                 'possible archive reset or wrap; stopping so old ids are not '
                 'mixed up with new records.')
